@@ -5,7 +5,7 @@
 ![License](https://img.shields.io/badge/License-MIT-green)
 ![Status](https://img.shields.io/badge/Status-Active-brightgreen)
 
-## 🧭 Overview
+## Overview
 
 This project is part of the **10 Academy AI Mastery Week 1 Challenge**. The goal is to build a rigorous analytical pipeline that:
 
@@ -17,7 +17,7 @@ The analysis provides actionable investment strategy recommendations by leveragi
 
 ---
 
-## 🏗️ Project Structure
+##  Project Structure
 
 ```
 news-sentiment-analysis/
@@ -48,7 +48,7 @@ news-sentiment-analysis/
 
 ---
 
-## ⚡ Quick Start
+##  Quick Start
 
 ### 1. Clone the Repository
 ```bash
@@ -92,7 +92,7 @@ Open and run the notebooks in order:
 
 ---
 
-## 📊 Tasks Summary
+## Tasks Summary
 
 ### Task 1: EDA
 - Descriptive statistics on headline lengths
@@ -114,7 +114,7 @@ Open and run the notebooks in order:
 
 ---
 
-## 🛠️ Tech Stack
+##  Tech Stack
 
 | Category | Tools |
 |----------|-------|
@@ -128,7 +128,7 @@ Open and run the notebooks in order:
 
 ---
 
-## 📜 License
+##  License
 MIT License — see [LICENSE](LICENSE) for details.
 
 ---
