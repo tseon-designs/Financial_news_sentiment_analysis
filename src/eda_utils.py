@@ -1,204 +1,265 @@
 """
 eda_utils.py
 ============
-Helper functions for Exploratory Data Analysis on the news dataset.
+Exploratory Data Analysis helper utilities for the Financial News
+Sentiment Analysis pipeline.
+
+Provides quick summary and plotting helpers used in the EDA notebooks
+(task1_eda.ipynb) and ad-hoc analysis sessions.
 """
 
-import pandas as pd
-import numpy as np
+from __future__ import annotations
+
+import logging
+from typing import Dict, List, Optional
+
 import matplotlib.pyplot as plt
-import matplotlib.dates as mdates
-import seaborn as sns
-from collections import Counter
-import re
+import numpy as np
+import pandas as pd
 
-# Optional imports
-try:
-    from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer
-    _SKLEARN_AVAILABLE = True
-except ImportError:
-    _SKLEARN_AVAILABLE = False
-
-try:
-    from wordcloud import WordCloud
-    _WORDCLOUD_AVAILABLE = True
-except ImportError:
-    _WORDCLOUD_AVAILABLE = False
-
-# ── Style ──────────────────────────────────────────────────────────────────
-PALETTE = "viridis"
-plt.rcParams.update({
-    "figure.dpi": 120,
-    "axes.spines.top": False,
-    "axes.spines.right": False,
-    "font.family": "DejaVu Sans",
-})
+logger = logging.getLogger(__name__)
 
 
-# ── Text Utilities ─────────────────────────────────────────────────────────
-
-def clean_text(text: str) -> str:
-    """Lowercase, remove punctuation and extra whitespace."""
-    text = str(text).lower()
-    text = re.sub(r"[^a-z0-9\s]", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
+# ── DataFrame Inspection ───────────────────────────────────────────────────────
 
 
-def extract_top_keywords(texts: pd.Series, n: int = 20,
-                         ngram_range: tuple = (1, 2)) -> pd.DataFrame:
+def df_summary(df: pd.DataFrame) -> Dict[str, object]:
     """
-    Extract top N keywords/phrases using TF-IDF.
+    Return a concise summary dictionary for a DataFrame.
 
     Parameters
     ----------
-    texts : pd.Series of str
-    n : int — Number of top terms to return
-    ngram_range : tuple — (1,1) = unigrams, (1,2) = unigrams + bigrams
+    df : pd.DataFrame
+        The DataFrame to summarise.
 
     Returns
     -------
-    pd.DataFrame with columns [term, tfidf_score]
+    Dict[str, object]
+        Keys: shape, dtypes (dict), null_counts (dict), numeric_stats (dict).
     """
-    if not _SKLEARN_AVAILABLE:
-        raise RuntimeError("scikit-learn not installed. Run: pip install scikit-learn")
+    return {
+        "shape": df.shape,
+        "dtypes": df.dtypes.astype(str).to_dict(),
+        "null_counts": df.isnull().sum().to_dict(),
+        "numeric_stats": df.describe().to_dict() if not df.select_dtypes(include="number").empty else {},
+    }
 
-    cleaned = texts.apply(clean_text)
-    tfidf = TfidfVectorizer(
-        max_features=500,
-        stop_words="english",
-        ngram_range=ngram_range
+
+def missing_report(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Generate a missing-value report for all columns in a DataFrame.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns: column, missing_count, missing_pct, dtype.
+        Sorted descending by missing_pct.
+    """
+    total = len(df)
+    missing = df.isnull().sum()
+    report = pd.DataFrame(
+        {
+            "column": missing.index,
+            "missing_count": missing.values,
+            "missing_pct": (missing.values / total * 100).round(2),
+            "dtype": df.dtypes.astype(str).values,
+        }
     )
-    matrix = tfidf.fit_transform(cleaned)
-    scores = matrix.sum(axis=0).A1
-    terms = tfidf.get_feature_names_out()
-    top_idx = scores.argsort()[::-1][:n]
-    return pd.DataFrame({"term": terms[top_idx], "tfidf_score": scores[top_idx]})
+    return report[report["missing_count"] > 0].sort_values("missing_pct", ascending=False).reset_index(drop=True)
 
 
-# ── Descriptive Stats ──────────────────────────────────────────────────────
-
-def headline_length_stats(df: pd.DataFrame, col: str = "headline_length") -> pd.Series:
-    """Return descriptive statistics for headline lengths."""
-    return df[col].describe().round(2)
+# ── Headline Analysis ──────────────────────────────────────────────────────────
 
 
-def publisher_counts(df: pd.DataFrame, top_n: int = 15) -> pd.Series:
-    """Return top N publishers by article count."""
-    return df["publisher"].value_counts().head(top_n)
+def headline_length_stats(
+    df: pd.DataFrame, text_col: str = "headline"
+) -> pd.DataFrame:
+    """
+    Compute word count and character count statistics for headlines.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        DataFrame containing a text column.
+    text_col : str
+        Name of the column containing headline strings.
+
+    Returns
+    -------
+    pd.DataFrame
+        Original DataFrame with added 'word_count' and 'char_count' columns.
+    """
+    if text_col not in df.columns:
+        raise KeyError(f"Column '{text_col}' not found. Available: {list(df.columns)}")
+    out = df.copy()
+    out["word_count"] = out[text_col].fillna("").str.split().str.len()
+    out["char_count"] = out[text_col].fillna("").str.len()
+    return out
 
 
-def articles_per_day(df: pd.DataFrame, date_col: str = "date_only") -> pd.Series:
-    """Return article count per day."""
-    return df.groupby(date_col).size().sort_index()
+def top_publishers(
+    df: pd.DataFrame,
+    publisher_col: str = "publisher",
+    n: int = 10,
+) -> pd.Series:
+    """
+    Return the top-N publishers by article count.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+    publisher_col : str
+    n : int
+
+    Returns
+    -------
+    pd.Series
+        Index = publisher name, values = article count.
+    """
+    if publisher_col not in df.columns:
+        raise KeyError(f"Column '{publisher_col}' not found.")
+    return df[publisher_col].value_counts().head(n)
 
 
-# ── Visualizations ─────────────────────────────────────────────────────────
+def articles_per_ticker(
+    df: pd.DataFrame,
+    stock_col: str = "stock",
+) -> pd.Series:
+    """Return article counts grouped by ticker symbol."""
+    if stock_col not in df.columns:
+        raise KeyError(f"Column '{stock_col}' not found.")
+    return df[stock_col].value_counts()
 
-def plot_headline_length_dist(df: pd.DataFrame, col: str = "headline_length",
-                               save_path: str = None):
-    """Plot distribution of headline lengths."""
-    fig, ax = plt.subplots(figsize=(10, 5))
-    ax.hist(df[col].dropna(), bins=50, color="#4C72B0", edgecolor="white", alpha=0.85)
-    ax.axvline(df[col].mean(), color="crimson", linestyle="--", linewidth=1.5,
-               label=f"Mean: {df[col].mean():.0f}")
-    ax.axvline(df[col].median(), color="orange", linestyle="--", linewidth=1.5,
-               label=f"Median: {df[col].median():.0f}")
-    ax.set_xlabel("Headline Length (characters)", fontsize=12)
-    ax.set_ylabel("Frequency", fontsize=12)
-    ax.set_title("Distribution of Headline Lengths", fontsize=14, fontweight="bold")
-    ax.legend()
+
+# ── Time Series Helpers ────────────────────────────────────────────────────────
+
+
+def articles_over_time(
+    df: pd.DataFrame,
+    date_col: str = "date",
+    freq: str = "W",
+) -> pd.Series:
+    """
+    Count articles published per time period.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+    date_col : str
+        Column containing publication datetime.
+    freq : str
+        Pandas offset alias (e.g. 'D' daily, 'W' weekly, 'M' monthly).
+
+    Returns
+    -------
+    pd.Series
+        Datetime-indexed article counts.
+    """
+    if date_col not in df.columns:
+        raise KeyError(f"Column '{date_col}' not found.")
+    ts = pd.to_datetime(df[date_col])
+    return ts.dt.to_period(freq).value_counts().sort_index()
+
+
+# ── Quick Plots ────────────────────────────────────────────────────────────────
+
+
+def plot_sentiment_distribution(
+    df: pd.DataFrame,
+    label_col: str = "sentiment_label",
+    title: str = "Sentiment Distribution",
+    colors: Optional[Dict[str, str]] = None,
+    save_path: Optional[str] = None,
+) -> None:
+    """
+    Bar chart of sentiment label counts.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+    label_col : str
+        Column containing 'Positive', 'Negative', 'Neutral' labels.
+    title : str
+    colors : Dict[str, str], optional
+        Mapping from label to hex color.
+    save_path : str, optional
+        If provided, saves the figure to this path.
+    """
+    if label_col not in df.columns:
+        raise KeyError(f"Column '{label_col}' not found.")
+
+    default_colors = {
+        "Positive": "#2ecc71",
+        "Negative": "#e74c3c",
+        "Neutral": "#95a5a6",
+    }
+    colors = colors or default_colors
+    counts = df[label_col].value_counts()
+    bar_colors = [colors.get(lbl, "#3498db") for lbl in counts.index]
+
+    fig, ax = plt.subplots(figsize=(7, 4))
+    ax.bar(counts.index, counts.values, color=bar_colors, alpha=0.85, edgecolor="none")
+    ax.set_title(title, fontsize=13, fontweight="bold")
+    ax.set_xlabel("Sentiment Label", fontsize=11)
+    ax.set_ylabel("Article Count", fontsize=11)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+
+    for i, (lbl, cnt) in enumerate(zip(counts.index, counts.values)):
+        ax.text(i, cnt + max(counts) * 0.01, f"{cnt:,}", ha="center", fontsize=9)
+
     plt.tight_layout()
     if save_path:
         plt.savefig(save_path, bbox_inches="tight")
     plt.show()
 
 
-def plot_top_publishers(df: pd.DataFrame, top_n: int = 15, save_path: str = None):
-    """Horizontal bar chart of top publishers by article count."""
-    counts = publisher_counts(df, top_n=top_n)
-    fig, ax = plt.subplots(figsize=(10, 6))
-    bars = ax.barh(counts.index[::-1], counts.values[::-1],
-                   color=sns.color_palette(PALETTE, len(counts)))
-    ax.set_xlabel("Number of Articles", fontsize=12)
-    ax.set_title(f"Top {top_n} Most Active Publishers", fontsize=14, fontweight="bold")
-    for bar, val in zip(bars, counts.values[::-1]):
-        ax.text(bar.get_width() + 0.3, bar.get_y() + bar.get_height() / 2,
-                f"{val:,}", va="center", fontsize=9)
-    plt.tight_layout()
-    if save_path:
-        plt.savefig(save_path, bbox_inches="tight")
-    plt.show()
+def plot_price_with_volume(
+    df: pd.DataFrame,
+    date_col: str = "Date",
+    price_col: str = "Close",
+    volume_col: str = "Volume",
+    ticker: str = "",
+    save_path: Optional[str] = None,
+) -> None:
+    """
+    Dual-panel price + volume chart for a stock DataFrame.
 
+    Parameters
+    ----------
+    df : pd.DataFrame
+    date_col : str
+    price_col : str
+    volume_col : str
+    ticker : str
+    save_path : str, optional
+    """
+    fig, (ax1, ax2) = plt.subplots(
+        2, 1, figsize=(12, 7), sharex=True,
+        gridspec_kw={"height_ratios": [3, 1]}, constrained_layout=True,
+    )
 
-def plot_articles_over_time(df: pd.DataFrame, freq: str = "W", save_path: str = None):
-    """Time-series of article publication frequency."""
-    df = df.copy()
-    df["date_ts"] = pd.to_datetime(df["date_only"])
-    ts = df.set_index("date_ts").resample(freq).size()
-    fig, ax = plt.subplots(figsize=(14, 5))
-    ax.fill_between(ts.index, ts.values, alpha=0.3, color="#4C72B0")
-    ax.plot(ts.index, ts.values, color="#4C72B0", linewidth=1.5)
-    ax.set_xlabel("Date", fontsize=12)
-    ax.set_ylabel("Number of Articles", fontsize=12)
-    label = "Weekly" if freq == "W" else "Daily"
-    ax.set_title(f"{label} Article Publication Frequency", fontsize=14, fontweight="bold")
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
-    plt.xticks(rotation=45)
-    plt.tight_layout()
-    if save_path:
-        plt.savefig(save_path, bbox_inches="tight")
-    plt.show()
+    ax1.plot(df[date_col], df[price_col], color="#3498db", linewidth=1.5)
+    ax1.set_title(
+        f"Price & Volume{' — ' + ticker if ticker else ''}",
+        fontsize=13, fontweight="bold",
+    )
+    ax1.set_ylabel("Close Price (USD)", fontsize=10)
+    ax1.spines["top"].set_visible(False)
+    ax1.spines["right"].set_visible(False)
 
+    if volume_col in df.columns:
+        ax2.bar(df[date_col], df[volume_col] / 1e6, color="#9b59b6", alpha=0.7, width=1)
+        ax2.set_ylabel("Volume (M)", fontsize=10)
+        ax2.spines["top"].set_visible(False)
+        ax2.spines["right"].set_visible(False)
 
-def plot_publication_hour(df: pd.DataFrame, save_path: str = None):
-    """Bar chart of articles by hour of day."""
-    fig, ax = plt.subplots(figsize=(12, 5))
-    hour_counts = df["hour"].value_counts().sort_index()
-    colors = ["#e74c3c" if (8 <= h <= 16) else "#4C72B0" for h in hour_counts.index]
-    ax.bar(hour_counts.index, hour_counts.values, color=colors, edgecolor="white")
-    ax.set_xlabel("Hour of Day (UTC-4)", fontsize=12)
-    ax.set_ylabel("Number of Articles", fontsize=12)
-    ax.set_title("Article Publication by Hour of Day", fontsize=14, fontweight="bold")
-    ax.set_xticks(range(0, 24))
-    plt.tight_layout()
-    if save_path:
-        plt.savefig(save_path, bbox_inches="tight")
-    plt.show()
+    ax2.set_xlabel("Date", fontsize=10)
 
-
-def plot_top_keywords(df_keywords: pd.DataFrame, top_n: int = 20, save_path: str = None):
-    """Horizontal bar chart of top TF-IDF keywords."""
-    data = df_keywords.head(top_n)
-    fig, ax = plt.subplots(figsize=(10, 7))
-    bars = ax.barh(data["term"][::-1], data["tfidf_score"][::-1],
-                   color=sns.color_palette("coolwarm", len(data)))
-    ax.set_xlabel("TF-IDF Score", fontsize=12)
-    ax.set_title(f"Top {top_n} Keywords in Financial Headlines", fontsize=14, fontweight="bold")
-    plt.tight_layout()
-    if save_path:
-        plt.savefig(save_path, bbox_inches="tight")
-    plt.show()
-
-
-def plot_wordcloud(texts: pd.Series, save_path: str = None):
-    """Generate a word cloud from headline texts."""
-    if not _WORDCLOUD_AVAILABLE:
-        print("⚠️  wordcloud not installed. Run: pip install wordcloud")
-        return
-    cleaned = " ".join(texts.apply(clean_text).tolist())
-    wc = WordCloud(
-        width=1200, height=600,
-        background_color="white",
-        colormap="viridis",
-        max_words=200,
-        stopwords=None
-    ).generate(cleaned)
-    fig, ax = plt.subplots(figsize=(14, 7))
-    ax.imshow(wc, interpolation="bilinear")
-    ax.axis("off")
-    ax.set_title("Word Cloud — Financial News Headlines", fontsize=14, fontweight="bold")
-    plt.tight_layout()
     if save_path:
         plt.savefig(save_path, bbox_inches="tight")
     plt.show()

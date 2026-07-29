@@ -1,40 +1,57 @@
-# Core data science
+# ── Core data science ─────────────────────────────────────────────────────────
 pandas>=2.0.0
 numpy>=1.24.0
 
-# Visualization
+# ── Visualization ─────────────────────────────────────────────────────────────
 matplotlib>=3.7.0
 seaborn>=0.12.0
 plotly>=5.15.0
 wordcloud>=1.9.0
 
-# NLP & Sentiment Analysis
+# ── NLP & Sentiment Analysis ──────────────────────────────────────────────────
 nltk>=3.8.0
 textblob>=0.17.0
 vaderSentiment>=3.3.2
 
-# Technical Indicators (easier than TA-Lib on Windows)
+# ── Technical Indicators (pandas-ta preferred over TA-Lib on Windows) ─────────
 pandas-ta>=0.3.14b
 
-# Stock data
+# ── Stock data ────────────────────────────────────────────────────────────────
 yfinance>=0.2.38
 
-# Statistics
+# ── Statistics ────────────────────────────────────────────────────────────────
 scipy>=1.11.0
 scikit-learn>=1.3.0
 
-# NLP topic modeling
+# ── NLP topic modeling ────────────────────────────────────────────────────────
 gensim>=4.3.0
 
-# Jupyter
+# ── Validation schemas ────────────────────────────────────────────────────────
+pydantic>=2.0.0
+
+# ── Explainability (optional — requires C++ compiler for SHAP on Windows) ─────
+# shap>=0.44.0
+
+# ── Interactive Terminal ───────────────────────────────────────────────────────
+streamlit>=1.35.0
+
+# ── Parquet support (offline fallback dataset) ────────────────────────────────
+pyarrow>=14.0.0
+
+# ── Jupyter ───────────────────────────────────────────────────────────────────
 jupyter>=1.0.0
 notebook>=7.0.0
 ipykernel>=6.25.0
 
-# Testing
+# ── Testing ───────────────────────────────────────────────────────────────────
 pytest>=7.4.0
 pytest-cov>=4.1.0
+pytest-mock>=3.12.0
 
-# Utilities
+# ── Code Quality ──────────────────────────────────────────────────────────────
+black>=24.0.0
+flake8>=7.0.0
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
 python-dotenv>=1.0.0
 tqdm>=4.66.0

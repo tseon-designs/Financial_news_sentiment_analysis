@@ -2,41 +2,53 @@
 test_sentiment_analyzer.py
 ==========================
 Unit tests for src/sentiment_analyzer.py
+
+Covers:
+  - classify_sentiment (including NaN, None, custom thresholds)
+  - get_vader_scores (including empty string, NaN, numeric, emoji)
+  - score_headlines_vader (including edge-case headline types)
+  - aggregate_daily_sentiment
+  - sentiment_summary_stats (percentages sum to 100)
+  - SentimentThresholds validation from config
 """
 
-import pytest
-import pandas as pd
+from __future__ import annotations
+
 import os
 import sys
 
+import numpy as np
+import pandas as pd
+import pytest
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+from src.config import SentimentThresholds
 from src.sentiment_analyzer import (
+    aggregate_daily_sentiment,
     classify_sentiment,
     get_vader_scores,
     score_headlines_vader,
-    aggregate_daily_sentiment,
     sentiment_summary_stats,
 )
 
 
-# ── Fixtures ─────────────────────────────────────────────────────────────────
+# ── Tests: SentimentThresholds config validation ──────────────────────────────
 
-@pytest.fixture
-def sample_headlines_df():
-    return pd.DataFrame({
-        "headline": [
-            "Apple crushes earnings, stock soars to record highs",
-            "Tesla recall sends stock tumbling amid safety fears",
-            "Markets flat ahead of Federal Reserve meeting",
-            "Amazon announces partnership with major retailer",
-            "Company faces regulatory probe over data practices",
-        ],
-        "stock": ["AAPL", "TSLA", "SPY", "AMZN", "GOOGL"],
-        "trading_date": pd.to_datetime([
-            "2023-03-01", "2023-03-01", "2023-03-02",
-            "2023-03-02", "2023-03-03"
-        ]),
-    })
+class TestSentimentThresholdsConfig:
+    def test_default_thresholds_valid(self):
+        t = SentimentThresholds()
+        assert t.pos_threshold == 0.05
+        assert t.neg_threshold == -0.05
+
+    def test_custom_thresholds(self):
+        t = SentimentThresholds(pos_threshold=0.15, neg_threshold=-0.10)
+        assert t.pos_threshold == 0.15
+        assert t.neg_threshold == -0.10
+
+    def test_invalid_thresholds_raise(self):
+        with pytest.raises(ValueError):
+            SentimentThresholds(pos_threshold=-0.10, neg_threshold=0.05)
 
 
 # ── Tests: classify_sentiment ─────────────────────────────────────────────────
@@ -61,12 +73,31 @@ class TestClassifySentiment:
         assert classify_sentiment(0.04) == "Neutral"
         assert classify_sentiment(-0.04) == "Neutral"
 
-    def test_custom_thresholds(self):
+    def test_custom_thresholds_via_kwargs(self):
         assert classify_sentiment(0.2, pos_thresh=0.3) == "Neutral"
         assert classify_sentiment(0.4, pos_thresh=0.3) == "Positive"
 
+    def test_custom_thresholds_via_object(self):
+        t = SentimentThresholds(pos_threshold=0.20, neg_threshold=-0.20)
+        assert classify_sentiment(0.15, thresholds=t) == "Neutral"
+        assert classify_sentiment(0.25, thresholds=t) == "Positive"
+        assert classify_sentiment(-0.25, thresholds=t) == "Negative"
 
-# ── Tests: get_vader_scores ──────────────────────────────────────────────────
+    # ── Edge cases ──
+    def test_nan_returns_neutral(self):
+        assert classify_sentiment(float("nan")) == "Neutral"
+
+    def test_none_returns_neutral(self):
+        assert classify_sentiment(None) == "Neutral"
+
+    def test_max_positive(self):
+        assert classify_sentiment(1.0) == "Positive"
+
+    def test_max_negative(self):
+        assert classify_sentiment(-1.0) == "Negative"
+
+
+# ── Tests: get_vader_scores ───────────────────────────────────────────────────
 
 class TestGetVaderScores:
     def test_returns_dict_with_required_keys(self):
@@ -87,17 +118,31 @@ class TestGetVaderScores:
         result = get_vader_scores("Stock crashes amid massive losses and scandal")
         assert result["compound"] < 0
 
-    def test_neutral_headline(self):
-        result = get_vader_scores("Company files quarterly report with regulators")
-        # Neutral compound is near zero; just check it's valid
-        assert -1.0 <= result["compound"] <= 1.0
-
     def test_handles_empty_string(self):
         result = get_vader_scores("")
         assert isinstance(result, dict)
+        assert result["compound"] == 0.0
+
+    def test_handles_nan_input(self):
+        """NaN should be coerced to empty string, not raise."""
+        result = get_vader_scores(float("nan"))
+        assert isinstance(result, dict)
+
+    def test_handles_none_input(self):
+        result = get_vader_scores(None)
+        assert isinstance(result, dict)
+
+    def test_handles_numeric_input(self):
+        """Pure numeric string (e.g. a ticker price) should not crash."""
+        result = get_vader_scores(12345)
+        assert isinstance(result, dict)
+
+    def test_handles_whitespace_only(self):
+        result = get_vader_scores("     ")
+        assert isinstance(result, dict)
 
 
-# ── Tests: score_headlines_vader ─────────────────────────────────────────────
+# ── Tests: score_headlines_vader ──────────────────────────────────────────────
 
 class TestScoreHeadlinesVader:
     def test_adds_sentiment_columns(self, sample_headlines_df):
@@ -124,6 +169,29 @@ class TestScoreHeadlinesVader:
         _ = score_headlines_vader(sample_headlines_df)
         assert set(sample_headlines_df.columns) == original_cols
 
+    def test_handles_nan_headline(self, sample_headlines_df):
+        """NaN headlines should be scored as neutral (not crash)."""
+        df = sample_headlines_df.copy()
+        df.loc[0, "headline"] = float("nan")
+        result = score_headlines_vader(df)
+        assert len(result) == len(df)
+
+    def test_handles_none_headline(self, sample_headlines_df):
+        df = sample_headlines_df.copy()
+        df.loc[0, "headline"] = None
+        result = score_headlines_vader(df)
+        assert len(result) == len(df)
+
+    def test_raises_on_missing_column(self, sample_headlines_df):
+        with pytest.raises(KeyError):
+            score_headlines_vader(sample_headlines_df, text_col="nonexistent_col")
+
+    def test_custom_thresholds_applied(self, sample_headlines_df):
+        strict = SentimentThresholds(pos_threshold=0.9, neg_threshold=-0.9)
+        result = score_headlines_vader(sample_headlines_df, thresholds=strict)
+        # With extreme thresholds, most headlines should be Neutral
+        assert (result["sentiment_label"] == "Neutral").sum() >= 3
+
 
 # ── Tests: aggregate_daily_sentiment ─────────────────────────────────────────
 
@@ -144,6 +212,11 @@ class TestAggregateDailySentiment:
         agg = aggregate_daily_sentiment(scored)
         assert (agg["article_count"] > 0).all()
 
+    def test_avg_sentiment_in_range(self, sample_headlines_df):
+        scored = score_headlines_vader(sample_headlines_df)
+        agg = aggregate_daily_sentiment(scored)
+        assert agg["avg_sentiment"].between(-1, 1).all()
+
 
 # ── Tests: sentiment_summary_stats ───────────────────────────────────────────
 
@@ -158,3 +231,15 @@ class TestSentimentSummaryStats:
         stats = sentiment_summary_stats(scored)
         total = stats["positive_pct"] + stats["negative_pct"] + stats["neutral_pct"]
         assert abs(total - 100.0) < 0.01
+
+    def test_has_expected_keys(self, sample_headlines_df):
+        scored = score_headlines_vader(sample_headlines_df)
+        stats = sentiment_summary_stats(scored)
+        for key in ["mean", "median", "std", "min", "max",
+                    "positive_pct", "negative_pct", "neutral_pct"]:
+            assert key in stats
+
+    def test_mean_within_range(self, sample_headlines_df):
+        scored = score_headlines_vader(sample_headlines_df)
+        stats = sentiment_summary_stats(scored)
+        assert -1.0 <= stats["mean"] <= 1.0
